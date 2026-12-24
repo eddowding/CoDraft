@@ -1,23 +1,14 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { isAdmin } from '@/lib/admin'
+import { NextResponse } from 'next/server'
 import { createServerSupabase } from '@/lib/supabase-server'
 
 // Ensure no caching of auth check
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-const ADMIN_USER_ID = process.env.ADMIN_USER_ID
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'me@eddowding.com'
-
-function isAdmin(user: { id: string; email?: string | null } | null): boolean {
-  if (!user) return false
-  if (ADMIN_USER_ID) return user.id === ADMIN_USER_ID
-  return user.email === ADMIN_EMAIL
-}
-
-export async function GET(request: NextRequest) {
-  const supabase = createServerSupabase()
-
+export async function GET() {
   try {
+    const supabase = await createServerSupabase()
     const { data: { user }, error } = await supabase.auth.getUser()
 
     if (error || !user) {

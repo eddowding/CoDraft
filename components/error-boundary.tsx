@@ -1,5 +1,6 @@
 'use client'
 
+import { isDevelopment } from '@/lib/platform'
 import React, { Component, ErrorInfo, ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -49,7 +50,7 @@ export class ErrorBoundary extends Component<Props, State> {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {process.env.NODE_ENV === 'development' && this.state.error && (
+              {isDevelopment() && this.state.error && (
                 <div className="bg-red-50 border border-red-200 rounded-md p-3">
                   <p className="text-sm font-mono text-red-800 break-all">
                     {this.state.error.message}

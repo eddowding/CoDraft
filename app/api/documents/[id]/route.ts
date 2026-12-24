@@ -3,10 +3,10 @@ import { NextRequest, NextResponse } from 'next/server'
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createServerSupabase()
+    const supabase = await createServerSupabase()
 
     // Get the current user
     const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -14,7 +14,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const documentId = params.id
+    const { id: documentId } = await params
 
     // First, check if the document exists and if the user owns it
     const { data: document, error: fetchError } = await supabase
