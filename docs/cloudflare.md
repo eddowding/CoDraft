@@ -22,7 +22,7 @@ necessary, restore the previous known-good Vercel deployment while investigating
 | --- | --- |
 | Public at build time | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_APP_URL` (optional, defaults to browser origin) |
 | Reserved public setting | `NEXT_PUBLIC_APP_NAME` (example only, unused) |
-| Private runtime settings | `ADMIN_USER_ID` (preferred) or `ADMIN_EMAIL`. Set one explicitly on both platforms. Missing configuration disables admin access. |
+| Private runtime settings | `ADMIN_USER_ID` (preferred) or `ADMIN_EMAIL`. Optional. With neither set, the default address in `lib/admin.ts` applies, as it does in production today. |
 | Runtime secrets | `SUPABASE_SERVICE_ROLE_KEY` (admin stats), `OPENROUTER_API_KEY` (AI tidy), `CRON_SECRET` (required to dispatch any future schedule) |
 | Optional Node Redis | `KV_REST_API_URL` and secret `KV_REST_API_TOKEN`. Both are required to enable the existing limiter. Workers ignores them. |
 | Platform and tooling | `APP_PLATFORM` (Worker var from Wrangler), `VERCEL` (provided by Vercel), `NODE_ENV` (framework), `WRANGLER_WRITE_LOGS`, `MINIFLARE_REGISTRY_PATH` (local tooling defaults), `CLOUDFLARE_API_TOKEN` (deployment credential) |

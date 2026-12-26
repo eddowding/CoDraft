@@ -70,8 +70,10 @@ describe('admin auth', () => {
     expect((await adminStats()).status).toBe(401)
   })
 
-  it('fails closed with missing admin settings before accessing the service client', async () => {
+  it('uses the built-in default when no admin setting exists, and refuses anybody else', async () => {
     getUser.mockResolvedValue({ data: { user: { ...user, email: 'me@eddowding.com' } } })
+    expect(await (await adminAuth()).json()).toMatchObject({ isAdmin: true })
+    getUser.mockResolvedValue({ data: { user } })
     expect(await (await adminAuth()).json()).toMatchObject({ isAdmin: false })
     expect((await adminStats()).status).toBe(401)
     expect(createServiceSupabase).not.toHaveBeenCalled()
