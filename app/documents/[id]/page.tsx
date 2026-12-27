@@ -58,7 +58,7 @@ export default function DocumentPage() {
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   // Saves run one at a time and share the new document's id, so autosave and
   // the Save button cannot each create a document.
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve())
   const savedDocumentIdRef = useRef<string | null>(isNewDocument ? null : documentId)
 
   const supabase = createClientSupabase()
@@ -206,14 +206,17 @@ export default function DocumentPage() {
     }
   }
 
-  const saveDocument = (newContent?: string, newTitle?: string) => {
+  // Resolves to whether the save worked. An autosave keeps the rows of removed
+  // paragraphs, after the end, so pasting a cut paragraph back keeps its votes.
+  // Saving by hand or publishing deletes them.
+  const saveDocument = (newContent?: string, newTitle?: string, isAutoSave = false) => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
-    const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle))
+    const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle, isAutoSave))
     saveQueueRef.current = save
     return save
   }
 
-  const writeDocument = async (newContent?: string, newTitle?: string) => {
+  const writeDocument = async (newContent?: string, newTitle?: string, isAutoSave = false): Promise<boolean> => {
     const contentToSave = newContent !== undefined ? newContent : content
     const titleToSave = newTitle !== undefined ? newTitle : title
 
@@ -227,8 +230,7 @@ export default function DocumentPage() {
       if (!docId) {
         docId = await createDocument()
         if (!docId) {
-          setSaving(false)
-          return
+          throw new Error('The document could not be created')
         }
       }
 
@@ -246,17 +248,24 @@ export default function DocumentPage() {
       if (error) throw error
 
       // Parse content and create/update elements
-      await parseContentToElements(contentToSave, docId)
+      await parseContentToElements(contentToSave, docId, isAutoSave)
 
       setLastSaved(new Date())
+      return true
     } catch (error) {
       console.error('Error saving document:', error)
+      toast({
+        title: 'Not everything was saved',
+        description: 'Keep this page open and press Save to try again.',
+        variant: 'destructive',
+      })
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const parseContentToElements = async (contentToParse: string, docId: string) => {
+  const parseContentToElements = async (contentToParse: string, docId: string, keepRemoved: boolean) => {
     const lines = contentToParse.split('\n')
     const newElements: Omit<Element, 'id' | 'created_at' | 'updated_at'>[] = []
     let orderIndex = 0
@@ -297,19 +306,18 @@ export default function DocumentPage() {
 
     // Unchanged paragraphs keep their rows, so their votes and comments survive an edit.
     const existing: Pick<Element, 'id' | 'content' | 'type' | 'order_index'>[] = []
-    const pageSize = 1000
-    for (let from = 0; ; from += pageSize) {
+    for (;;) {
       const { data, error } = await supabase
         .from('elements')
         .select('id, content, type, order_index')
         .eq('document_id', docId)
         .order('order_index')
-        .range(from, from + pageSize - 1)
+        .range(existing.length, existing.length + 999)
       if (error) throw error
+      if (data.length === 0) break
       existing.push(...data)
-      if (data.length < pageSize) break
     }
-    const { remove, move, insert } = reconcileElements(existing, newElements)
+    const { remove, move, insert } = reconcileElements(existing, newElements, keepRemoved)
 
     // Ids go in the web address, so delete in batches short enough to fit.
     for (let i = 0; i < remove.length; i += 100) {
@@ -318,7 +326,7 @@ export default function DocumentPage() {
     }
     if (move.length > 0) {
       // Positions are unique within a document, so step clear of the old ones first.
-      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length) + 1
+      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length + existing.length) + 1
       for (const offset of [clear, 0]) {
         const { error } = await supabase.from('elements').upsert(
           move.map((el) => ({ ...el, document_id: docId, order_index: el.order_index + offset }))
@@ -348,7 +356,7 @@ export default function DocumentPage() {
 
     // Set new timeout for auto-save (2 seconds after typing stops)
     saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(newContent, title)
+      saveDocument(newContent, title, true)
     }, 2000)
   }, [title, autoSaveEnabled])
 
@@ -364,7 +372,7 @@ export default function DocumentPage() {
 
     // Set new timeout for auto-save
     saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(content, newTitle)
+      saveDocument(content, newTitle, true)
     }, 2000)
   }, [content, autoSaveEnabled])
 
@@ -373,6 +381,8 @@ export default function DocumentPage() {
 
     try {
       const newPublicStatus = !document.is_public
+      // Readers must see exactly the current text, with nothing kept from earlier edits.
+      if (newPublicStatus && !(await saveDocument())) return
       const { error } = await supabase
         .from('documents')
         .update({ is_public: newPublicStatus })
