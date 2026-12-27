@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import OpenAI from 'openai'
-
-const openai = new OpenAI({
-  baseURL: 'https://openrouter.ai/api/v1',
-  apiKey: process.env.OPENROUTER_API_KEY,
-})
+import { createServerSupabase } from '@/lib/supabase-server'
 
 export async function POST(request: NextRequest) {
   try {
+    // Each call spends OpenRouter credit. Only the signed-in editor uses this route.
+    const supabase = await createServerSupabase()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
     const { content } = await request.json()
 
     if (!content || typeof content !== 'string') {
@@ -17,15 +18,18 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    if (!process.env.OPENROUTER_API_KEY) {
+    const apiKey = process.env.OPENROUTER_API_KEY
+    if (!apiKey) {
       return NextResponse.json(
         { error: 'OpenRouter API key not configured' },
         { status: 500 }
       )
     }
 
+    const openai = new OpenAI({ baseURL: 'https://openrouter.ai/api/v1', apiKey })
+
     // Use AI to tidy up the content and generate a title
-    const { tidiedContent, generatedTitle } = await tidyContentWithAI(content)
+    const { tidiedContent, generatedTitle } = await tidyContentWithAI(openai, content)
 
     return NextResponse.json({ tidiedContent, generatedTitle })
   } catch (error) {
@@ -37,7 +41,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function tidyContentWithAI(rawContent: string): Promise<{ tidiedContent: string; generatedTitle: string }> {
+async function tidyContentWithAI(openai: OpenAI, rawContent: string): Promise<{ tidiedContent: string; generatedTitle: string }> {
   const prompt = `You are an expert document formatter. Transform the following messy text into clean, well-structured Markdown and generate an appropriate title.
 
 Requirements:

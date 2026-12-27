@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "codraft",
+  "main": "./worker/index.ts",
+  "account_id": "bf14edfa7ee14d061a4739848af35148",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "assets": { "binding": "ASSETS", "run_worker_first": true },
+  "vars": { "APP_PLATFORM": "cloudflare" },
+  // No intended schedules. This checkout defines no Vercel cron routes.
+  "triggers": { "crons": [] }
+}

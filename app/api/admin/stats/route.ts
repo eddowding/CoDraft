@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { isAdmin } from '@/lib/admin'
+import { NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase'
 import { createServerSupabase } from '@/lib/supabase-server'
 
@@ -6,37 +7,25 @@ import { createServerSupabase } from '@/lib/supabase-server'
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-const ADMIN_USER_ID = process.env.ADMIN_USER_ID
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'me@eddowding.com'
-
-async function verifyAdmin(request: NextRequest) {
-  const supabase = createServerSupabase()
-
+async function verifyAdmin() {
   try {
+    const supabase = await createServerSupabase()
     const { data: { user }, error } = await supabase.auth.getUser()
 
-    if (error || !user) {
-      return false
-    }
-
-    if (ADMIN_USER_ID) {
-      return user.id === ADMIN_USER_ID
-    }
-    return user.email === ADMIN_EMAIL
+    return !error && isAdmin(user)
   } catch {
     return false
   }
 }
 
-export async function GET(request: NextRequest) {
-  const isAdmin = await verifyAdmin(request)
+export async function GET() {
+  const isAdmin = await verifyAdmin()
   if (!isAdmin) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const supabase = createServiceSupabase()
-
   try {
+    const supabase = createServiceSupabase()
     // Helper to run a query and swallow errors, logging them for diagnostics
     const safe = async <T>(label: string, fn: () => Promise<T>): Promise<T | null> => {
       try {

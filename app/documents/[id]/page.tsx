@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from '@/components/ui/switch'
 import { Save, ArrowLeft, Clock, Globe, Lock, Copy, Unlock, Trash2, MoreVertical, Eye, BarChart3, Users, ThumbsUp, ThumbsDown, TrendingUp, Sparkles, Link, Check, AlertCircle } from 'lucide-react'
 import type { Database } from '@/lib/database.types'
+import { reconcileElements } from '@/lib/reconcile-elements'
 import { useToast } from '@/hooks/use-toast'
 
 type Document = Database['public']['Tables']['documents']['Row']
@@ -28,6 +29,7 @@ export default function DocumentPage() {
   const [elements, setElements] = useState<Element[]>([])
   const [loading, setLoading] = useState(!isNewDocument)
   const [saving, setSaving] = useState(false)
+  const [changingVisibility, setChangingVisibility] = useState(false)
   const [lastSaved, setLastSaved] = useState<Date | null>(null)
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(true)
   const [copiedLink, setCopiedLink] = useState(false)
@@ -55,6 +57,17 @@ export default function DocumentPage() {
 
   // Auto-save timer
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  // Saves run one at a time and share the new document's id, so autosave and
+  // the Save button cannot each create a document.
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve())
+  // Counts edits, and the last edit known to be stored, to tell whether this tab has unsaved text.
+  const editRef = useRef(0)
+  const storedEditRef = useRef(0)
+  const closedRef = useRef(false)
+  const pendingSaveRef = useRef<() => void>(() => {})
+  // The text this tab last stored
+  const storedContentRef = useRef<string | null>(null)
+  const savedDocumentIdRef = useRef<string | null>(isNewDocument ? null : documentId)
 
   const supabase = createClientSupabase()
 
@@ -189,9 +202,10 @@ export default function DocumentPage() {
 
       setDocument(newDoc)
       setCurrentDocumentId(newDoc.id)
+      savedDocumentIdRef.current = newDoc.id
 
       // Update URL to reflect the new document ID
-      window.history.replaceState({}, '', `/documents/${newDoc.id}`)
+      if (!closedRef.current) window.history.replaceState({}, '', `/documents/${newDoc.id}`)
 
       return newDoc.id
     } catch (error) {
@@ -200,7 +214,23 @@ export default function DocumentPage() {
     }
   }
 
-  const saveDocument = async (newContent?: string, newTitle?: string) => {
+  // Resolves to whether the save worked. An autosave stores the text only. The
+  // votable paragraphs change when the author presses Save or publishes, so
+  // cutting a paragraph and pasting it back later keeps its votes.
+  const saveDocument = (newContent?: string, newTitle?: string, isAutoSave = false) => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+    saveTimeoutRef.current = null
+    const edit = editRef.current
+    const save = saveQueueRef.current.then(async () => {
+      const stored = await writeDocument(newContent, newTitle, isAutoSave)
+      if (stored) storedEditRef.current = Math.max(storedEditRef.current, edit)
+      return stored
+    })
+    saveQueueRef.current = save
+    return save
+  }
+
+  const writeDocument = async (newContent?: string, newTitle?: string, isAutoSave = false): Promise<boolean> => {
     const contentToSave = newContent !== undefined ? newContent : content
     const titleToSave = newTitle !== undefined ? newTitle : title
 
@@ -208,19 +238,19 @@ export default function DocumentPage() {
     setLastSaved(null)
 
     try {
-      let docId = currentDocumentId
+      let docId = savedDocumentIdRef.current
 
       // If it's a new document, create it first
       if (!docId) {
         docId = await createDocument()
         if (!docId) {
-          setSaving(false)
-          return
+          throw new Error('The document could not be created')
         }
       }
 
       // Update existing document
-      const { error } = await supabase
+      // Published text is locked. Checked in the database, because another tab may have published it.
+      const { data: saved, error } = await supabase
         .from('documents')
         .update({
           content: contentToSave,
@@ -229,15 +259,26 @@ export default function DocumentPage() {
           estimated_read_time: Math.ceil(contentToSave.split(/\s+/).length / 200),
         })
         .eq('id', docId)
+        .eq('is_public', false)
+        .select('id')
 
       if (error) throw error
+      if (saved.length === 0) throw new Error('The document is published or no longer exists')
+      storedContentRef.current = contentToSave
 
       // Parse content and create/update elements
-      await parseContentToElements(contentToSave, docId)
+      if (!isAutoSave) await parseContentToElements(contentToSave, docId)
 
       setLastSaved(new Date())
+      return true
     } catch (error) {
       console.error('Error saving document:', error)
+      toast({
+        title: 'Not everything was saved',
+        description: 'Press Save to try again. If the document was published or deleted in another tab, copy your changes and reload.',
+        variant: 'destructive',
+      })
+      return false
     } finally {
       setSaving(false)
     }
@@ -282,11 +323,38 @@ export default function DocumentPage() {
       }
     }
 
-    // Delete existing elements and insert new ones
-    await supabase.from('elements').delete().eq('document_id', docId)
+    // Unchanged paragraphs keep their rows, so their votes and comments survive an edit.
+    const existing: Pick<Element, 'id' | 'content' | 'type' | 'order_index'>[] = []
+    for (;;) {
+      const { data, error } = await supabase
+        .from('elements')
+        .select('id, content, type, order_index')
+        .eq('document_id', docId)
+        .order('order_index')
+        .range(existing.length, existing.length + 999)
+      if (error) throw error
+      if (data.length === 0) break
+      existing.push(...data)
+    }
+    const { remove, move, insert } = reconcileElements(existing, newElements)
 
-    if (newElements.length > 0) {
-      const { error } = await supabase.from('elements').insert(newElements)
+    // Ids go in the web address, so delete in batches short enough to fit.
+    for (let i = 0; i < remove.length; i += 100) {
+      const { error } = await supabase.from('elements').delete().in('id', remove.slice(i, i + 100))
+      if (error) throw error
+    }
+    if (move.length > 0) {
+      // Positions are unique within a document, so step clear of the old ones first.
+      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length) + 1
+      for (const offset of [clear, 0]) {
+        const { error } = await supabase.from('elements').upsert(
+          move.map((el) => ({ ...el, document_id: docId, order_index: el.order_index + offset }))
+        )
+        if (error) throw error
+      }
+    }
+    if (insert.length > 0) {
+      const { error } = await supabase.from('elements').insert(insert)
       if (error) throw error
     }
 
@@ -297,6 +365,7 @@ export default function DocumentPage() {
   // Auto-save functionality with debouncing
   const handleContentChange = useCallback((newContent: string) => {
     setContent(newContent)
+    editRef.current++
 
     if (!autoSaveEnabled) return
 
@@ -306,13 +375,13 @@ export default function DocumentPage() {
     }
 
     // Set new timeout for auto-save (2 seconds after typing stops)
-    saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(newContent, title)
-    }, 2000)
+    pendingSaveRef.current = () => saveDocument(newContent, title, true)
+    saveTimeoutRef.current = setTimeout(pendingSaveRef.current, 2000)
   }, [title, autoSaveEnabled])
 
   const handleTitleChange = useCallback((newTitle: string) => {
     setTitle(newTitle)
+    editRef.current++
 
     if (!autoSaveEnabled) return
 
@@ -322,54 +391,70 @@ export default function DocumentPage() {
     }
 
     // Set new timeout for auto-save
-    saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(content, newTitle)
-    }, 2000)
+    pendingSaveRef.current = () => saveDocument(content, newTitle, true)
+    saveTimeoutRef.current = setTimeout(pendingSaveRef.current, 2000)
   }, [content, autoSaveEnabled])
+
+  const prepareToPublish = async (docId: string): Promise<boolean> => {
+    if (!saveTimeoutRef.current) await saveQueueRef.current
+    if (editRef.current !== storedEditRef.current) return saveDocument()
+
+    // This tab has no unsaved text, but another one may have stored something newer.
+    // Show that to the author before publishing it.
+    const { data, error } = await supabase.from('documents').select('title, content').eq('id', docId).single()
+    if (error) throw error
+    if (data.title !== title || data.content !== content) {
+      setTitle(data.title)
+      setContent(data.content)
+      toast({
+        title: 'A newer version was saved elsewhere',
+        description: 'It is shown here now. Check it, then publish again.',
+      })
+      return false
+    }
+    return saveDocument()
+  }
 
   const togglePublicStatus = async () => {
     if (!currentDocumentId || !document) return
 
+    setChangingVisibility(true)
     try {
       const newPublicStatus = !document.is_public
-      // If making private, also disable login_not_required
-      const updates: any = { is_public: newPublicStatus }
-      if (!newPublicStatus) {
-        updates.login_not_required = false
+      // Readers see the votable paragraphs, so bring them up to date first. The
+      // editor is locked meanwhile, and a failed save leaves the document private.
+      if (newPublicStatus && !(await prepareToPublish(currentDocumentId))) return
+      let update = supabase.from('documents').update({ is_public: newPublicStatus }).eq('id', currentDocumentId)
+      if (newPublicStatus) {
+        // Publish only what was just saved: refuse if another tab changes the document first.
+        // Read after the paragraphs are written, because writing them updates the document's word count.
+        const { data: current, error } = await supabase
+          .from('documents')
+          .select('content, updated_at')
+          .eq('id', currentDocumentId)
+          .single()
+        if (error) throw error
+        if (current.content !== storedContentRef.current) throw new Error('Another tab changed the document')
+        update = update.eq('updated_at', current.updated_at)
       }
-
-      const { error } = await supabase
-        .from('documents')
-        .update(updates)
-        .eq('id', currentDocumentId)
+      const { data: changed, error } = await update.select('id')
 
       if (error) throw error
+      if (changed.length === 0) throw new Error('The document changed while it was being published')
 
       setDocument({
         ...document,
         is_public: newPublicStatus,
-        login_not_required: newPublicStatus ? document.login_not_required : false
       })
     } catch (error) {
       console.error('Error toggling public status:', error)
-    }
-  }
-
-  const toggleLoginRequired = async () => {
-    if (!currentDocumentId || !document || !document.is_public) return
-
-    try {
-      const newLoginRequired = !document.login_not_required
-      const { error } = await supabase
-        .from('documents')
-        .update({ login_not_required: newLoginRequired })
-        .eq('id', currentDocumentId)
-
-      if (error) throw error
-
-      setDocument({ ...document, login_not_required: newLoginRequired })
-    } catch (error) {
-      console.error('Error toggling login requirement:', error)
+      toast({
+        title: 'Could not change who can see this document',
+        description: 'Please try again.',
+        variant: 'destructive',
+      })
+    } finally {
+      setChangingVisibility(false)
     }
   }
 
@@ -491,6 +576,7 @@ export default function DocumentPage() {
 
       const { tidiedContent, generatedTitle } = await response.json()
       setContent(tidiedContent)
+      editRef.current++
 
       // Update the title if we have a generated title
       if (generatedTitle) {
@@ -549,6 +635,8 @@ export default function DocumentPage() {
     if (!window.confirm(confirmMessage)) return
 
     setDeleting(true)
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+    saveTimeoutRef.current = null
 
     try {
       const response = await fetch(`/api/documents/${currentDocumentId}`, {
@@ -573,12 +661,21 @@ export default function DocumentPage() {
     }
   }
 
-  // Cleanup timeout on unmount
+  // Warn before leaving while a save is running or waiting
   useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (saving || editRef.current !== storedEditRef.current) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [saving])
+
+  // Moving to another page saves waiting edits now
+  useEffect(() => {
+    closedRef.current = false
     return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current)
-      }
+      closedRef.current = true
+      if (saveTimeoutRef.current) pendingSaveRef.current()
     }
   }, [])
 
@@ -627,7 +724,7 @@ export default function DocumentPage() {
                   <Switch
                     checked={document?.is_public || false}
                     onCheckedChange={togglePublicStatus}
-                    disabled={!currentDocumentId}
+                    disabled={!currentDocumentId || changingVisibility}
                   />
                 </div>
 
@@ -808,8 +905,8 @@ export default function DocumentPage() {
                 onChange={(e) => handleTitleChange(e.target.value)}
                 className={`text-3xl font-bold border-none shadow-none px-0 focus-visible:ring-0 mb-2 ${document?.is_public ? 'cursor-not-allowed opacity-75' : ''}`}
                 placeholder="Enter document title..."
-                readOnly={document?.is_public || false}
-                disabled={document?.is_public || false}
+                readOnly={changingVisibility || document?.is_public || false}
+                disabled={changingVisibility || document?.is_public || false}
               />
               <p className="text-muted-foreground">
                 {content.split(/\s+/).length} words • {Math.ceil(content.split(/\s+/).length / 200)} min read
@@ -913,7 +1010,7 @@ export default function DocumentPage() {
               initialContent={content}
               onSave={(newContent) => saveDocument(newContent, title)}
               onChange={handleContentChange}
-              readOnly={document?.is_public || false}
+              readOnly={changingVisibility || document?.is_public || false}
             />
           </CardContent>
         </Card>

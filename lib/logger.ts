@@ -1,3 +1,5 @@
+import { isDevelopment } from './platform'
+
 /**
  * Centralized logging utility
  * In production, logs only errors. In development, logs everything.
@@ -5,11 +7,11 @@
 
 type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
-const isDevelopment = process.env.NODE_ENV === 'development'
+const development = isDevelopment()
 
 class Logger {
   private shouldLog(level: LogLevel): boolean {
-    if (isDevelopment) return true
+    if (development) return true
     // In production, only log warnings and errors
     return level === 'warn' || level === 'error'
   }

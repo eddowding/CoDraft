@@ -82,11 +82,12 @@ export function Navbar() {
                     Dashboard
                   </Button>
                 </Link>
-                <Link href="/documents/new">
+                {/* A full page load: the editor may still hold the document just created here. */}
+                <a href="/documents/new">
                   <Button size="sm">
                     New Document
                   </Button>
-                </Link>
+                </a>
 
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

@@ -1,5 +1,6 @@
 'use client'
 
+import { inlineFormat } from '@/lib/inline-format'
 import { useState, useEffect, useRef } from 'react'
 import { createClientSupabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
@@ -496,7 +497,6 @@ export function PublicElementsView({ documentId }: PublicElementsViewProps) {
         return
       }
 
-      // console.log('Document loaded:', docData.title, 'login_not_required:', docData.login_not_required)
       // console.log('Full document data:', docData)
       setDocument(docData)
 
@@ -729,12 +729,7 @@ export function PublicElementsView({ documentId }: PublicElementsViewProps) {
         return <code className="block bg-muted p-2 rounded font-mono text-sm">{content}</code>
 
       default:
-        // Handle bold and italic
-        let processedContent = content
-        processedContent = processedContent.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        processedContent = processedContent.replace(/\*(.*?)\*/g, '<em>$1</em>')
-
-        return <p dangerouslySetInnerHTML={{ __html: processedContent }} />
+        return <p>{inlineFormat(content)}</p>
     }
   }
 

@@ -1,5 +1,6 @@
 'use client'
 
+import { inlineFormat } from '@/lib/inline-format'
 import { useState, useEffect, useRef } from 'react'
 import { createClientSupabase } from '@/lib/supabase'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -210,12 +211,7 @@ export function ElementsList({ elements, onElementUpdate, documentId }: Elements
         return <code className="block bg-muted p-2 rounded font-mono text-sm">{content}</code>
 
       default:
-        // Handle bold and italic
-        let processedContent = content
-        processedContent = processedContent.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        processedContent = processedContent.replace(/\*(.*?)\*/g, '<em>$1</em>')
-
-        return <p dangerouslySetInnerHTML={{ __html: processedContent }} />
+        return <p>{inlineFormat(content)}</p>
     }
   }
 

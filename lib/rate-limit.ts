@@ -1,4 +1,5 @@
-import { kv } from '@vercel/kv'
+import { Redis } from '@upstash/redis'
+import { redisRateLimitConfig } from './platform'
 
 interface RateLimitResult {
   success: boolean
@@ -8,7 +9,7 @@ interface RateLimitResult {
 }
 
 /**
- * Rate limiter using Vercel KV (Redis)
+ * Rate limiter using Redis REST on the existing Node deployment
  * Falls back to allowing requests if KV is not configured
  */
 export async function rateLimit(
@@ -16,8 +17,8 @@ export async function rateLimit(
   limit: number = 10,
   windowMs: number = 60000
 ): Promise<RateLimitResult> {
-  // If KV is not configured, allow all requests (development mode)
-  if (!process.env.KV_REST_API_URL) {
+  const config = redisRateLimitConfig()
+  if (!config) {
     return {
       success: true,
       limit,
@@ -27,6 +28,7 @@ export async function rateLimit(
   }
 
   try {
+    const kv = new Redis({ ...config, cache: 'default', enableTelemetry: false })
     const key = `rate-limit:${identifier}`
     const now = Date.now()
     const windowStart = now - windowMs

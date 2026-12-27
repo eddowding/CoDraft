@@ -1,3 +1,4 @@
+import { redisRateLimitConfig } from './platform'
 import { z } from 'zod'
 
 /**
@@ -91,7 +92,7 @@ export function isAIEnabled(): boolean {
  * Check if rate limiting (Vercel KV) is available
  */
 export function isRateLimitingEnabled(): boolean {
-  return !!process.env.KV_REST_API_URL && !!process.env.KV_REST_API_TOKEN
+  return redisRateLimitConfig() !== null
 }
 
 /**
