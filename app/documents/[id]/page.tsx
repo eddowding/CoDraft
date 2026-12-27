@@ -63,6 +63,7 @@ export default function DocumentPage() {
   // Counts edits, and the last edit known to be stored, to tell whether this tab has unsaved text.
   const editRef = useRef(0)
   const storedEditRef = useRef(0)
+  const closedRef = useRef(false)
   const pendingSaveRef = useRef<() => void>(() => {})
   // The text this tab last stored
   const storedContentRef = useRef<string | null>(null)
@@ -204,7 +205,7 @@ export default function DocumentPage() {
       savedDocumentIdRef.current = newDoc.id
 
       // Update URL to reflect the new document ID
-      window.history.replaceState({}, '', `/documents/${newDoc.id}`)
+      if (!closedRef.current) window.history.replaceState({}, '', `/documents/${newDoc.id}`)
 
       return newDoc.id
     } catch (error) {
@@ -671,7 +672,9 @@ export default function DocumentPage() {
 
   // Moving to another page saves waiting edits now
   useEffect(() => {
+    closedRef.current = false
     return () => {
+      closedRef.current = true
       if (saveTimeoutRef.current) pendingSaveRef.current()
     }
   }, [])
@@ -721,7 +724,7 @@ export default function DocumentPage() {
                   <Switch
                     checked={document?.is_public || false}
                     onCheckedChange={togglePublicStatus}
-                    disabled={!currentDocumentId}
+                    disabled={!currentDocumentId || changingVisibility}
                   />
                 </div>
 
