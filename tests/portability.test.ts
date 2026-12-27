@@ -137,7 +137,12 @@ describe('tidy content', () => {
     method: 'POST', body: JSON.stringify(body),
   })
 
+  it('refuses AI tidy when signed out', async () => {
+    expect((await aiTidyContent(input({ content: 'fixture' }))).status).toBe(401)
+  })
+
   it('rejects missing, empty and non-string content', async () => {
+    getUser.mockResolvedValue({ data: { user } })
     for (const body of [{}, { content: '' }, { content: 123 }]) {
       expect((await tidyContent(input(body))).status).toBe(400)
       expect((await aiTidyContent(input(body))).status).toBe(400)
@@ -151,6 +156,7 @@ describe('tidy content', () => {
   })
 
   it('reports missing AI credentials at request time', async () => {
+    getUser.mockResolvedValue({ data: { user } })
     vi.stubEnv('OPENROUTER_API_KEY', undefined)
     const response = await aiTidyContent(input({ content: 'fixture' }))
     expect(response.status).toBe(500)

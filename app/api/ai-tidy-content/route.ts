@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import OpenAI from 'openai'
+import { createServerSupabase } from '@/lib/supabase-server'
 
 export async function POST(request: NextRequest) {
   try {
+    // Each call spends OpenRouter credit. Only the signed-in editor uses this route.
+    const supabase = await createServerSupabase()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
     const { content } = await request.json()
 
     if (!content || typeof content !== 'string') {

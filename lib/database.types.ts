@@ -198,7 +198,6 @@ export type Database = {
           id: string
           is_collaborative: boolean
           is_public: boolean
-          login_not_required: boolean | null
           max_collaborators: number | null
           meta_description: string | null
           slug: string | null
@@ -217,7 +216,6 @@ export type Database = {
           id?: string
           is_collaborative?: boolean
           is_public?: boolean
-          login_not_required?: boolean | null
           max_collaborators?: number | null
           meta_description?: string | null
           slug?: string | null
@@ -236,7 +234,6 @@ export type Database = {
           id?: string
           is_collaborative?: boolean
           is_public?: boolean
-          login_not_required?: boolean | null
           max_collaborators?: number | null
           meta_description?: string | null
           slug?: string | null

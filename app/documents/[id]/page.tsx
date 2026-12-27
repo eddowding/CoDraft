@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Switch } from '@/components/ui/switch'
 import { Save, ArrowLeft, Clock, Globe, Lock, Copy, Unlock, Trash2, MoreVertical, Eye, BarChart3, Users, ThumbsUp, ThumbsDown, TrendingUp, Sparkles, Link, Check, AlertCircle } from 'lucide-react'
 import type { Database } from '@/lib/database.types'
+import { reconcileElements } from '@/lib/reconcile-elements'
 import { useToast } from '@/hooks/use-toast'
 
 type Document = Database['public']['Tables']['documents']['Row']
@@ -55,6 +56,10 @@ export default function DocumentPage() {
 
   // Auto-save timer
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  // Saves run one at a time and share the new document's id, so autosave and
+  // the Save button cannot each create a document.
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const savedDocumentIdRef = useRef<string | null>(isNewDocument ? null : documentId)
 
   const supabase = createClientSupabase()
 
@@ -189,6 +194,7 @@ export default function DocumentPage() {
 
       setDocument(newDoc)
       setCurrentDocumentId(newDoc.id)
+      savedDocumentIdRef.current = newDoc.id
 
       // Update URL to reflect the new document ID
       window.history.replaceState({}, '', `/documents/${newDoc.id}`)
@@ -200,7 +206,14 @@ export default function DocumentPage() {
     }
   }
 
-  const saveDocument = async (newContent?: string, newTitle?: string) => {
+  const saveDocument = (newContent?: string, newTitle?: string) => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+    const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle))
+    saveQueueRef.current = save
+    return save
+  }
+
+  const writeDocument = async (newContent?: string, newTitle?: string) => {
     const contentToSave = newContent !== undefined ? newContent : content
     const titleToSave = newTitle !== undefined ? newTitle : title
 
@@ -208,7 +221,7 @@ export default function DocumentPage() {
     setLastSaved(null)
 
     try {
-      let docId = currentDocumentId
+      let docId = savedDocumentIdRef.current
 
       // If it's a new document, create it first
       if (!docId) {
@@ -282,11 +295,39 @@ export default function DocumentPage() {
       }
     }
 
-    // Delete existing elements and insert new ones
-    await supabase.from('elements').delete().eq('document_id', docId)
+    // Unchanged paragraphs keep their rows, so their votes and comments survive an edit.
+    const existing: Pick<Element, 'id' | 'content' | 'type' | 'order_index'>[] = []
+    const pageSize = 1000
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
+        .from('elements')
+        .select('id, content, type, order_index')
+        .eq('document_id', docId)
+        .order('order_index')
+        .range(from, from + pageSize - 1)
+      if (error) throw error
+      existing.push(...data)
+      if (data.length < pageSize) break
+    }
+    const { remove, move, insert } = reconcileElements(existing, newElements)
 
-    if (newElements.length > 0) {
-      const { error } = await supabase.from('elements').insert(newElements)
+    // Ids go in the web address, so delete in batches short enough to fit.
+    for (let i = 0; i < remove.length; i += 100) {
+      const { error } = await supabase.from('elements').delete().in('id', remove.slice(i, i + 100))
+      if (error) throw error
+    }
+    if (move.length > 0) {
+      // Positions are unique within a document, so step clear of the old ones first.
+      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length) + 1
+      for (const offset of [clear, 0]) {
+        const { error } = await supabase.from('elements').upsert(
+          move.map((el) => ({ ...el, document_id: docId, order_index: el.order_index + offset }))
+        )
+        if (error) throw error
+      }
+    }
+    if (insert.length > 0) {
+      const { error } = await supabase.from('elements').insert(insert)
       if (error) throw error
     }
 
@@ -332,15 +373,9 @@ export default function DocumentPage() {
 
     try {
       const newPublicStatus = !document.is_public
-      // If making private, also disable login_not_required
-      const updates: any = { is_public: newPublicStatus }
-      if (!newPublicStatus) {
-        updates.login_not_required = false
-      }
-
       const { error } = await supabase
         .from('documents')
-        .update(updates)
+        .update({ is_public: newPublicStatus })
         .eq('id', currentDocumentId)
 
       if (error) throw error
@@ -348,28 +383,14 @@ export default function DocumentPage() {
       setDocument({
         ...document,
         is_public: newPublicStatus,
-        login_not_required: newPublicStatus ? document.login_not_required : false
       })
     } catch (error) {
       console.error('Error toggling public status:', error)
-    }
-  }
-
-  const toggleLoginRequired = async () => {
-    if (!currentDocumentId || !document || !document.is_public) return
-
-    try {
-      const newLoginRequired = !document.login_not_required
-      const { error } = await supabase
-        .from('documents')
-        .update({ login_not_required: newLoginRequired })
-        .eq('id', currentDocumentId)
-
-      if (error) throw error
-
-      setDocument({ ...document, login_not_required: newLoginRequired })
-    } catch (error) {
-      console.error('Error toggling login requirement:', error)
+      toast({
+        title: 'Could not change who can see this document',
+        description: 'Please try again.',
+        variant: 'destructive',
+      })
     }
   }
 
