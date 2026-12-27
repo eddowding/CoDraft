@@ -60,6 +60,12 @@ export default function DocumentPage() {
   // Saves run one at a time and share the new document's id, so autosave and
   // the Save button cannot each create a document.
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve())
+  // Counts edits, and the last edit known to be stored, to tell whether this tab has unsaved text.
+  const editRef = useRef(0)
+  const storedEditRef = useRef(0)
+  const pendingSaveRef = useRef<() => void>(() => {})
+  // The text this tab last stored
+  const storedContentRef = useRef<string | null>(null)
   const savedDocumentIdRef = useRef<string | null>(isNewDocument ? null : documentId)
 
   const supabase = createClientSupabase()
@@ -213,7 +219,12 @@ export default function DocumentPage() {
   const saveDocument = (newContent?: string, newTitle?: string, isAutoSave = false) => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
     saveTimeoutRef.current = null
-    const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle, isAutoSave))
+    const edit = editRef.current
+    const save = saveQueueRef.current.then(async () => {
+      const stored = await writeDocument(newContent, newTitle, isAutoSave)
+      if (stored) storedEditRef.current = Math.max(storedEditRef.current, edit)
+      return stored
+    })
     saveQueueRef.current = save
     return save
   }
@@ -252,6 +263,7 @@ export default function DocumentPage() {
 
       if (error) throw error
       if (saved.length === 0) throw new Error('The document is published or no longer exists')
+      storedContentRef.current = contentToSave
 
       // Parse content and create/update elements
       if (!isAutoSave) await parseContentToElements(contentToSave, docId)
@@ -352,6 +364,7 @@ export default function DocumentPage() {
   // Auto-save functionality with debouncing
   const handleContentChange = useCallback((newContent: string) => {
     setContent(newContent)
+    editRef.current++
 
     if (!autoSaveEnabled) return
 
@@ -361,13 +374,13 @@ export default function DocumentPage() {
     }
 
     // Set new timeout for auto-save (2 seconds after typing stops)
-    saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(newContent, title, true)
-    }, 2000)
+    pendingSaveRef.current = () => saveDocument(newContent, title, true)
+    saveTimeoutRef.current = setTimeout(pendingSaveRef.current, 2000)
   }, [title, autoSaveEnabled])
 
   const handleTitleChange = useCallback((newTitle: string) => {
     setTitle(newTitle)
+    editRef.current++
 
     if (!autoSaveEnabled) return
 
@@ -377,20 +390,28 @@ export default function DocumentPage() {
     }
 
     // Set new timeout for auto-save
-    saveTimeoutRef.current = setTimeout(() => {
-      saveDocument(content, newTitle, true)
-    }, 2000)
+    pendingSaveRef.current = () => saveDocument(content, newTitle, true)
+    saveTimeoutRef.current = setTimeout(pendingSaveRef.current, 2000)
   }, [content, autoSaveEnabled])
 
   const prepareToPublish = async (docId: string): Promise<boolean> => {
-    if (saveTimeoutRef.current) return saveDocument()
-    await saveQueueRef.current
-    // Nothing is waiting here, so publish the stored text: another tab may have saved something newer.
+    if (!saveTimeoutRef.current) await saveQueueRef.current
+    if (editRef.current !== storedEditRef.current) return saveDocument()
+
+    // This tab has no unsaved text, but another one may have stored something newer.
+    // Show that to the author before publishing it.
     const { data, error } = await supabase.from('documents').select('title, content').eq('id', docId).single()
     if (error) throw error
-    setTitle(data.title)
-    setContent(data.content)
-    return saveDocument(data.content, data.title)
+    if (data.title !== title || data.content !== content) {
+      setTitle(data.title)
+      setContent(data.content)
+      toast({
+        title: 'A newer version was saved elsewhere',
+        description: 'It is shown here now. Check it, then publish again.',
+      })
+      return false
+    }
+    return saveDocument()
   }
 
   const togglePublicStatus = async () => {
@@ -402,12 +423,23 @@ export default function DocumentPage() {
       // Readers see the votable paragraphs, so bring them up to date first. The
       // editor is locked meanwhile, and a failed save leaves the document private.
       if (newPublicStatus && !(await prepareToPublish(currentDocumentId))) return
-      const { error } = await supabase
-        .from('documents')
-        .update({ is_public: newPublicStatus })
-        .eq('id', currentDocumentId)
+      let update = supabase.from('documents').update({ is_public: newPublicStatus }).eq('id', currentDocumentId)
+      if (newPublicStatus) {
+        // Publish only what was just saved: refuse if another tab changes the document first.
+        // Read after the paragraphs are written, because writing them updates the document's word count.
+        const { data: current, error } = await supabase
+          .from('documents')
+          .select('content, updated_at')
+          .eq('id', currentDocumentId)
+          .single()
+        if (error) throw error
+        if (current.content !== storedContentRef.current) throw new Error('Another tab changed the document')
+        update = update.eq('updated_at', current.updated_at)
+      }
+      const { data: changed, error } = await update.select('id')
 
       if (error) throw error
+      if (changed.length === 0) throw new Error('The document changed while it was being published')
 
       setDocument({
         ...document,
@@ -543,6 +575,7 @@ export default function DocumentPage() {
 
       const { tidiedContent, generatedTitle } = await response.json()
       setContent(tidiedContent)
+      editRef.current++
 
       // Update the title if we have a generated title
       if (generatedTitle) {
@@ -601,6 +634,8 @@ export default function DocumentPage() {
     if (!window.confirm(confirmMessage)) return
 
     setDeleting(true)
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+    saveTimeoutRef.current = null
 
     try {
       const response = await fetch(`/api/documents/${currentDocumentId}`, {
@@ -628,18 +663,16 @@ export default function DocumentPage() {
   // Warn before leaving while a save is running or waiting
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (saving || saveTimeoutRef.current) event.preventDefault()
+      if (saving || editRef.current !== storedEditRef.current) event.preventDefault()
     }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [saving])
 
-  // Cleanup timeout on unmount
+  // Moving to another page saves waiting edits now
   useEffect(() => {
     return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current)
-      }
+      if (saveTimeoutRef.current) pendingSaveRef.current()
     }
   }, [])
 
