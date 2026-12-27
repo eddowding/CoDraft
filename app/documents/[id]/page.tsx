@@ -212,6 +212,7 @@ export default function DocumentPage() {
   // cutting a paragraph and pasting it back later keeps its votes.
   const saveDocument = (newContent?: string, newTitle?: string, isAutoSave = false) => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
+    saveTimeoutRef.current = null
     const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle, isAutoSave))
     saveQueueRef.current = save
     return save
@@ -236,7 +237,8 @@ export default function DocumentPage() {
       }
 
       // Update existing document
-      const { error } = await supabase
+      // Published text is locked. Checked in the database, because another tab may have published it.
+      const { data: saved, error } = await supabase
         .from('documents')
         .update({
           content: contentToSave,
@@ -245,8 +247,11 @@ export default function DocumentPage() {
           estimated_read_time: Math.ceil(contentToSave.split(/\s+/).length / 200),
         })
         .eq('id', docId)
+        .eq('is_public', false)
+        .select('id')
 
       if (error) throw error
+      if (saved.length === 0) throw new Error('The document is published or no longer exists')
 
       // Parse content and create/update elements
       if (!isAutoSave) await parseContentToElements(contentToSave, docId)
@@ -257,7 +262,7 @@ export default function DocumentPage() {
       console.error('Error saving document:', error)
       toast({
         title: 'Not everything was saved',
-        description: 'Keep this page open and press Save to try again.',
+        description: 'Press Save to try again. If the document was published or deleted in another tab, copy your changes and reload.',
         variant: 'destructive',
       })
       return false
@@ -377,6 +382,17 @@ export default function DocumentPage() {
     }, 2000)
   }, [content, autoSaveEnabled])
 
+  const prepareToPublish = async (docId: string): Promise<boolean> => {
+    if (saveTimeoutRef.current) return saveDocument()
+    await saveQueueRef.current
+    // Nothing is waiting here, so publish the stored text: another tab may have saved something newer.
+    const { data, error } = await supabase.from('documents').select('title, content').eq('id', docId).single()
+    if (error) throw error
+    setTitle(data.title)
+    setContent(data.content)
+    return saveDocument(data.content, data.title)
+  }
+
   const togglePublicStatus = async () => {
     if (!currentDocumentId || !document) return
 
@@ -385,7 +401,7 @@ export default function DocumentPage() {
       const newPublicStatus = !document.is_public
       // Readers see the votable paragraphs, so bring them up to date first. The
       // editor is locked meanwhile, and a failed save leaves the document private.
-      if (newPublicStatus && !(await saveDocument())) return
+      if (newPublicStatus && !(await prepareToPublish(currentDocumentId))) return
       const { error } = await supabase
         .from('documents')
         .update({ is_public: newPublicStatus })
@@ -608,6 +624,15 @@ export default function DocumentPage() {
       setDeleting(false)
     }
   }
+
+  // Warn before leaving while a save is running or waiting
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (saving || saveTimeoutRef.current) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [saving])
 
   // Cleanup timeout on unmount
   useEffect(() => {
