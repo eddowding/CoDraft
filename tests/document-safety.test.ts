@@ -35,12 +35,6 @@ describe('saving paragraphs', () => {
       remove: ['c'], move: [row('b', 'two', 2)], insert: [line('two!', 1)],
     })
   })
-  it('can keep removed paragraphs after the end, so pasting one back finds it', () => {
-    const cut = reconcileElements(saved, [line('one', 0), line('new', 1)], true)
-    expect(cut).toEqual({
-      remove: [], move: [row('b', 'two', 2), row('c', 'two', 3)], insert: [line('new', 1)],
-    })
-  })
   it('does nothing when nothing changed', () => {
     expect(reconcileElements(saved, saved)).toEqual({ remove: [], move: [], insert: [] })
   })

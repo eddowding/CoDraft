@@ -4,10 +4,9 @@ type Wanted = { content: string; type: string; order_index: number }
 /**
  * Matches a document's new paragraphs to its saved ones, so unchanged
  * paragraphs keep their id and with it their votes and comments. Deleting a
- * paragraph's row deletes both. With keepRemoved, removed paragraphs are moved
- * after the end instead of deleted.
+ * paragraph's row deletes both.
  */
-export function reconcileElements<W extends Wanted>(existing: readonly Existing[], wanted: readonly W[], keepRemoved = false) {
+export function reconcileElements<W extends Wanted>(existing: readonly Existing[], wanted: readonly W[]) {
   const saved = new Map<string, Existing[]>()
   const key = (item: Wanted) => `${item.type}\n${item.content}`
   for (const item of [...existing].sort((a, b) => a.order_index - b.order_index)) {
@@ -23,11 +22,5 @@ export function reconcileElements<W extends Wanted>(existing: readonly Existing[
       move.push({ id: match.id, content: match.content, type: match.type, order_index: item.order_index })
     }
   }
-  const removed = [...saved.values()].flat().sort((a, b) => a.order_index - b.order_index)
-  if (!keepRemoved) return { remove: removed.map(({ id }) => id), move, insert }
-  removed.forEach(({ id, content, type, order_index }, i) => {
-    const position = wanted.length + i
-    if (order_index !== position) move.push({ id, content, type, order_index: position })
-  })
-  return { remove: [], move, insert }
+  return { remove: [...saved.values()].flat().map(({ id }) => id), move, insert }
 }

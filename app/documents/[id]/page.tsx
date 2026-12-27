@@ -29,6 +29,7 @@ export default function DocumentPage() {
   const [elements, setElements] = useState<Element[]>([])
   const [loading, setLoading] = useState(!isNewDocument)
   const [saving, setSaving] = useState(false)
+  const [changingVisibility, setChangingVisibility] = useState(false)
   const [lastSaved, setLastSaved] = useState<Date | null>(null)
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(true)
   const [copiedLink, setCopiedLink] = useState(false)
@@ -206,9 +207,9 @@ export default function DocumentPage() {
     }
   }
 
-  // Resolves to whether the save worked. An autosave keeps the rows of removed
-  // paragraphs, after the end, so pasting a cut paragraph back keeps its votes.
-  // Saving by hand or publishing deletes them.
+  // Resolves to whether the save worked. An autosave stores the text only. The
+  // votable paragraphs change when the author presses Save or publishes, so
+  // cutting a paragraph and pasting it back later keeps its votes.
   const saveDocument = (newContent?: string, newTitle?: string, isAutoSave = false) => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
     const save = saveQueueRef.current.then(() => writeDocument(newContent, newTitle, isAutoSave))
@@ -248,7 +249,7 @@ export default function DocumentPage() {
       if (error) throw error
 
       // Parse content and create/update elements
-      await parseContentToElements(contentToSave, docId, isAutoSave)
+      if (!isAutoSave) await parseContentToElements(contentToSave, docId)
 
       setLastSaved(new Date())
       return true
@@ -265,7 +266,7 @@ export default function DocumentPage() {
     }
   }
 
-  const parseContentToElements = async (contentToParse: string, docId: string, keepRemoved: boolean) => {
+  const parseContentToElements = async (contentToParse: string, docId: string) => {
     const lines = contentToParse.split('\n')
     const newElements: Omit<Element, 'id' | 'created_at' | 'updated_at'>[] = []
     let orderIndex = 0
@@ -317,7 +318,7 @@ export default function DocumentPage() {
       if (data.length === 0) break
       existing.push(...data)
     }
-    const { remove, move, insert } = reconcileElements(existing, newElements, keepRemoved)
+    const { remove, move, insert } = reconcileElements(existing, newElements)
 
     // Ids go in the web address, so delete in batches short enough to fit.
     for (let i = 0; i < remove.length; i += 100) {
@@ -326,7 +327,7 @@ export default function DocumentPage() {
     }
     if (move.length > 0) {
       // Positions are unique within a document, so step clear of the old ones first.
-      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length + existing.length) + 1
+      const clear = Math.max(...existing.map((el) => el.order_index), newElements.length) + 1
       for (const offset of [clear, 0]) {
         const { error } = await supabase.from('elements').upsert(
           move.map((el) => ({ ...el, document_id: docId, order_index: el.order_index + offset }))
@@ -379,9 +380,11 @@ export default function DocumentPage() {
   const togglePublicStatus = async () => {
     if (!currentDocumentId || !document) return
 
+    setChangingVisibility(true)
     try {
       const newPublicStatus = !document.is_public
-      // Readers must see exactly the current text, with nothing kept from earlier edits.
+      // Readers see the votable paragraphs, so bring them up to date first. The
+      // editor is locked meanwhile, and a failed save leaves the document private.
       if (newPublicStatus && !(await saveDocument())) return
       const { error } = await supabase
         .from('documents')
@@ -401,6 +404,8 @@ export default function DocumentPage() {
         description: 'Please try again.',
         variant: 'destructive',
       })
+    } finally {
+      setChangingVisibility(false)
     }
   }
 
@@ -839,8 +844,8 @@ export default function DocumentPage() {
                 onChange={(e) => handleTitleChange(e.target.value)}
                 className={`text-3xl font-bold border-none shadow-none px-0 focus-visible:ring-0 mb-2 ${document?.is_public ? 'cursor-not-allowed opacity-75' : ''}`}
                 placeholder="Enter document title..."
-                readOnly={document?.is_public || false}
-                disabled={document?.is_public || false}
+                readOnly={changingVisibility || document?.is_public || false}
+                disabled={changingVisibility || document?.is_public || false}
               />
               <p className="text-muted-foreground">
                 {content.split(/\s+/).length} words • {Math.ceil(content.split(/\s+/).length / 200)} min read
@@ -944,7 +949,7 @@ export default function DocumentPage() {
               initialContent={content}
               onSave={(newContent) => saveDocument(newContent, title)}
               onChange={handleContentChange}
-              readOnly={document?.is_public || false}
+              readOnly={changingVisibility || document?.is_public || false}
             />
           </CardContent>
         </Card>
